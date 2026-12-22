@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Proxmox VE deployment, UEFI boot troubleshooting, storage layout, Linux bridges and encrypted remote management with Tailscale.">
+<title>Proxmox VE and Tailscale · Network Write-ups</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../styles.css">
+<style>
+.term-article table{border-collapse:collapse;display:block;max-width:100%;overflow-x:auto;margin:0 0 24px;font-family:var(--sans);font-size:14px}
+.term-article td,.term-article th{border:1px solid var(--border);padding:9px 12px;text-align:left;vertical-align:top}
+.term-article th{color:var(--text);background:var(--row-alt);font:600 12px var(--mono)}
+.term-article tbody tr:nth-child(even){background:rgba(255,255,255,.025)}
+.term-article .shot img{max-width:100%;height:auto;object-fit:contain}
+.term-article strong{color:var(--text)}
+.term-article h2{scroll-margin-top:24px}
+.article-head .subtitle{font:13px var(--mono);color:var(--muted);margin-bottom:24px}
+@media(max-width:600px){.term-article th,.term-article td{padding:8px}}
+</style>
+</head>
+<body>
+<div class="crt-overlay" aria-hidden="true"></div>
+<main class="window article-window" role="main">
+<div class="titlebar"><div class="dots" aria-hidden="true"><span class="dot dot-close"></span><span class="dot dot-min"></span><span class="dot dot-max"></span></div>
+<nav class="breadcrumb" aria-label="Breadcrumb"><a href="../../../index.html">~</a><span class="crumb-sep">/</span><a href="../../index.html">network</a><span class="crumb-sep">/</span><span class="crumb-current" aria-current="page">proxmox-tailscale</span></nav></div>
+<div class="progress-track" aria-hidden="true"><div class="progress-fill" id="progressFill"></div></div>
+<article class="term-article">
+<header class="article-head"><p class="cmd-line"><span class="prompt-user">k-41@ctf</span><span class="prompt-colon">:</span><span class="prompt-path">~/writeups/network/homelab</span><span class="prompt-sign">$</span><span class="cmd">cat proxmox-tailscale.md</span></p>
+<h1>Deploying Proxmox VE with Secure Remote Access Using Tailscale</h1>
+<div class="meta-badges"><span class="badge badge-cat">Network</span><span class="badge badge-cat">Virtualization</span><span class="badge badge-cat">Homelab</span></div></header>
+
+<section><h2>Objective</h2>
+<p>This deployment establishes a virtualization environment for isolated networks, virtual machines and security appliances. <strong>Proxmox Virtual Environment (VE)</strong> provides the hypervisor, while <strong>Tailscale</strong> provides encrypted remote administration without exposing the management interface to the public internet.</p>
+<p>The scope covers firmware validation, installation media, storage and networking configuration, local administration, Tailscale enrollment, and verification. Virtual firewalls, routers, and guests are planned workloads, not systems deployed in this phase.</p>
+<figure class="shot"><img src="assets/architecture.svg" alt="Remote administration laptop over the internet with an encrypted WireGuard tunnel terminating at Tailscale on the Proxmox host; vmbr0 connects to the home LAN and future guests." loading="lazy" width="1100" height="560">
+<figcaption>Management architecture. Purple indicates the WireGuard overlay. Blue indicates the physical/LAN path. The VPN terminates on the host, not on vmbr0 or the guests.</figcaption></figure></section>
+
+<section><h2>1. Hypervisor architecture</h2>
+<p>Proxmox VE is based on Debian Linux and integrates <strong>KVM</strong> and <strong>LXC</strong>. KVM runs full virtual machines with their own guest kernels and virtual hardware. LXC containers share the Linux kernel of the Proxmox host and generally use fewer resources than VMs.</p>
+<p>The host has an Intel Core i7-8700 with six cores and twelve logical threads, 56 GiB of DDR4 memory, an integrated Intel Ethernet interface and a 256 GB SATA SSD. Because the memory modules have mixed capacities, a successful boot and correct reported capacity do not replace a stability test.</p>
+<p>Dedicated virtualization makes it possible to build multiple logical networks on one physical machine. Additional bridges, VLANs, firewall interfaces and virtual routers can be introduced without rewiring physical equipment.</p></section>
+
+<section><h2>2. Creating the installation media</h2>
+<p>The <a href="https://www.proxmox.com/en/downloads">official Proxmox VE ISO</a> was written to USB using Rufus. Rufus identified an <strong>ISOHybrid</strong> image and enforced <strong>DD Image mode</strong>.</p>
+<p>ISO mode reconstructs a bootable USB by extracting image files. DD mode writes the image as a block-level copy, preserving the partition and boot layout provided by the ISO. DD mode was appropriate for this installer.</p>
+<pre><code>ISOHybrid image detected
+DD image writing mode will be enforced.</code></pre>
+<p>Writing the image overwrites the selected USB device. The target must be checked carefully before proceeding.</p></section>
+
+<section><h2>3. BIOS configuration</h2>
+<p>Firmware virtualization settings were checked in <strong>Advanced &gt; CPU Setup</strong>. The most relevant settings are shown below.</p>
+<table><thead><tr><th>Setting</th><th>State</th><th>Reason</th></tr></thead><tbody>
+<tr><td>Intel Virtualization Technology (VT-x)</td><td>Enabled</td><td>Hardware-assisted CPU virtualization</td></tr>
+<tr><td>Intel VT-d</td><td>Enabled</td><td>IOMMU and potential PCIe passthrough</td></tr>
+<tr><td>Hyper-Threading</td><td>Enabled</td><td>Additional logical CPU threads</td></tr>
+<tr><td>Core Multi-Processing</td><td>Enabled</td><td>All physical CPU cores available</td></tr>
+<tr><td>Boot Mode</td><td>UEFI</td><td>Modern firmware boot environment</td></tr>
+<tr><td>CSM</td><td>Disabled</td><td>No need for legacy BIOS compatibility</td></tr>
+<tr><td>Intel TXT</td><td>Disabled</td><td>Measured launch is not needed here</td></tr>
+</tbody></table>
+<p><strong>VT-x</strong> enables the CPU virtualization capabilities used by KVM. <strong>VT-d</strong> allows the IOMMU to remap and isolate device access. It is useful if a physical PCIe device is later assigned to a VM, but ordinary virtual networking does not require passthrough.</p>
+<p>Intel Trusted Execution Technology (TXT) concerns measured system launch and platform trust. It does not need to be enabled for this installation.</p></section>
+
+<section><h2>4. Troubleshooting a missing USB boot option</h2>
+<p>The installer initially failed to appear in the firmware boot list. The internal SATA SSD was detected, but the USB HDD entry was unavailable. The system was set to UEFI-only boot with CSM disabled and Secure Boot enabled.</p>
+<p>This narrowed the problem to device discovery or boot-media recognition, not an error within the Proxmox installer. A bootloader rejected after selection would have suggested a different class of problem.</p>
+<p>The first controlled test was physical: move the flash drive from a front USB port to a rear USB port and restart. The Proxmox boot menu appeared without changing the ISO, CSM or Secure Boot settings.</p>
+<p>The test established that the original front-port boot path was not working with this device. It did <strong>not</strong> establish a defective port as the root cause. Firmware initialization and device compatibility remain possible explanations.</p>
+<p>Useful troubleshooting practice means identifying the failing stage, varying one condition at a time, and separating observed results from unverified causes.</p></section>
+
+<section><h2>5. Installing Proxmox and choosing storage</h2>
+<p>The graphical installer targeted the host's existing SATA SSD. The previous operating system and its partitions were replaced. For this single-disk lab, the installer used <strong>ext4</strong> and the default LVM-based configuration.</p>
+<p>ext4 is a mature Linux filesystem. <strong>LVM</strong>, or Logical Volume Manager, adds a layer of abstraction between physical storage and logical volumes. The installation typically creates volumes for the host root filesystem, swap, and a thin pool used for VM and container disks.</p>
+<table><thead><tr><th>Storage</th><th>Purpose</th></tr></thead><tbody>
+<tr><td><code>local</code></td><td>Directory storage for ISOs, templates and supported backup content</td></tr>
+<tr><td><code>local-lvm</code></td><td>LVM-thin guest disk storage</td></tr>
+<tr><td><code>swap</code></td><td>Disk-backed memory under pressure</td></tr>
+</tbody></table>
+<p><strong>Thin provisioning</strong> allocates physical storage when blocks are written rather than reserving all provisioned capacity immediately. This is convenient for multiple VMs and snapshots, but the thin pool must be monitored. A full pool can interrupt guest I/O.</p>
+<p>Swap was left on the installer's automatic setting. For a virtualization host it is a safety mechanism, not a substitute for enough RAM.</p>
+<pre><code class="language-bash">lsblk
+lvs
+swapon --show</code></pre>
+<p>These commands show block devices, logical volumes and active swap after installation.</p></section>
+
+<section><h2>6. Configuring the management network</h2>
+<p>The host was given a static management address. This provides a predictable destination for browser access, SSH, and subsequent Tailscale configuration.</p>
+<p>The following values are <strong>illustrative</strong>, not the real deployment addresses:</p>
+<pre><code class="language-text">Hostname (FQDN):  pve.home.arpa
+Management IP:   192.168.50.10/24
+Default gateway: 192.168.50.1
+DNS resolver:    192.168.50.1</code></pre>
+<p>A <code>/24</code> prefix represents <code>255.255.255.0</code>. Devices within the same directly connected subnet normally communicate without sending traffic through their Layer 3 default gateway. Destinations outside that subnet are forwarded to the gateway unless a more specific route exists.</p>
+<p>DNS translates hostnames into addresses so the hypervisor can reach services such as package repositories. <code>home.arpa</code> is reserved for residential naming, but the FQDN still needs an appropriate DNS or hosts-file mapping.</p>
+<h3>Linux bridge: vmbr0</h3>
+<p>Proxmox normally creates a Linux bridge named <code>vmbr0</code>. A Linux bridge behaves like a software Layer 2 switch. The physical Ethernet interface is attached to it, and the host's management address is normally assigned to the bridge. Future guest interfaces can also be attached to that bridge.</p>
+<pre><code class="language-bash">ip -br addr
+ip route
+cat /etc/network/interfaces</code></pre>
+<p>The commands above show interface addresses, routing entries, and bridge configuration. A static address must be checked for conflicts with the DHCP allocation range.</p></section>
+
+<section><h2>7. First login and package repositories</h2>
+<p>The Proxmox management UI is available over HTTPS on TCP port <code>8006</code>. For the illustrative configuration:</p>
+<pre><code>https://192.168.50.10:8006</code></pre>
+<p>The initial administrator uses the <code>root</code> account with the Linux PAM realm. A new Proxmox installation commonly uses an HTTPS certificate that browsers do not yet trust. This produces a certificate warning even though HTTPS encryption is in use.</p>
+<p>Proxmox's Enterprise package repository requires a subscription. For a non-production lab, the public <code>pve-no-subscription</code> repository can be enabled under <strong>Node &gt; Updates &gt; Repositories</strong>, and the Enterprise repository disabled if the host has no subscription. The regular Debian repositories should remain configured.</p>
+<pre><code class="language-bash">apt update
+apt full-upgrade</code></pre>
+<p>Repository configuration and updates should be checked before building workloads. The no-subscription channel is intended for testing and may receive less validation than the Enterprise channel.</p></section>
+
+<section><h2>8. Why Tailscale?</h2>
+<p>Local management worked, but reaching a private LAN address from another network requires a routable path. Forwarding the Proxmox web interface to the internet would expose a sensitive administrative service unnecessarily.</p>
+<p><strong>Tailscale</strong> provides an encrypted overlay network using the <strong>WireGuard</strong> VPN protocol. It coordinates authorized peers, public keys and network endpoints while attempting direct peer-to-peer connectivity.</p>
+<p>Home routers typically use NAT. Without an existing translation or forwarding rule, unsolicited inbound connections cannot reach an internal host. Tailscale uses NAT traversal techniques to establish connectivity where possible. If direct UDP connectivity cannot be established, encrypted traffic may use a DERP or peer relay. Application traffic remains end-to-end encrypted.</p>
+<p>The Tailscale coordination service is not a mandatory transit hop for all traffic. The tunnel terminates between the Tailscale clients. In this lab, one client runs directly on the Proxmox host.</p>
+<p>Enrolled devices receive stable overlay addresses from <code>100.64.0.0/10</code>. These are not ordinary public internet addresses, and access to peers also depends on tailnet authorization and policy.</p></section>
+
+<section><h2>9. Installing and enrolling Tailscale</h2>
+<p>The Proxmox web interface provides a host shell, so installation does not require a permanently connected monitor or keyboard.</p>
+<pre><code class="language-bash">apt update
+apt install -y curl ca-certificates
+curl -fsSL https://tailscale.com/install.sh | sh</code></pre>
+<p>The command above uses Tailscale's official installation script. In environments with stricter change control, the script should be reviewed or the documented APT repository used instead.</p>
+<pre><code class="language-bash">tailscale version
+systemctl status tailscaled --no-pager
+tailscale up --accept-dns=false</code></pre>
+<p>The final command initiates device enrollment. Authentication takes place using the returned URL. The <code>--accept-dns=false</code> flag prevents Tailscale from replacing Proxmox's existing DNS configuration, which can matter for the host and LXC containers.</p>
+<p>A separate administration workstation was enrolled into the same tailnet. The host's assigned overlay address can be inspected with:</p>
+<pre><code class="language-bash">tailscale status
+tailscale ip -4</code></pre></section>
+
+<section><h2>10. Remote access validation</h2>
+<p>Once both devices were connected, the Proxmox UI was accessible at its Tailscale address:</p>
+<pre><code>https://&lt;TAILSCALE_IP&gt;:8006</code></pre>
+<p>Two additional tests are important. First, the workstation must connect from a separate internet connection to prove this is not simply local-LAN access. Second, reboot the Proxmox host and verify that the service and tunnel return without local intervention.</p>
+<pre><code class="language-bash">systemctl is-enabled tailscaled
+systemctl is-active tailscaled
+tailscale status
+tailscale ping &lt;peer-name&gt;
+tailscale netcheck</code></pre>
+<p>The remote-access and reboot tests completed successfully. The host could therefore be managed without the original keyboard and monitor.</p></section>
+
+<section><h2>11. Security boundaries and follow-up work</h2>
+<p>Tailscale does not automatically disable access through the host's LAN interface. Proxmox remains reachable at its LAN address from devices that can route to it and are permitted by local filtering. Likewise, an enrolled tailnet device's reachability depends on tailnet access policies, not IP secrecy.</p>
+<p>Recommended follow-up measures include enforcing MFA on the identity provider and Proxmox administrator, restricting tailnet access to management services, keeping TCP <code>8006</code> and SSH off public port forwards, verifying package updates, maintaining off-host VM backups, testing memory stability, and addressing certificate trust.</p>
+<p>Running Tailscale on the hypervisor is simple for a single-node lab, but it adds software to a privileged host. A dedicated VPN gateway or subnet router may be preferable for a larger environment.</p>
+<p>Guest networks are not automatically accessible through Tailscale. Routing to isolated virtual subnets, along with return paths and firewall policy, will be a separate design exercise.</p></section>
+
+<section><h2>Result</h2>
+<p>The installation delivered a functional Proxmox VE host with KVM, LXC, LVM-thin guest storage, bridged management networking and persistent encrypted remote access through Tailscale. The host remains connected to the home LAN, while remote administration uses the overlay address.</p>
+<p>The next phase can focus on virtual segmentation, routing and firewall appliances, directory services, and repeatable troubleshooting scenarios.</p>
+<h3>References</h3>
+<ul>
+<li><a href="https://pve.proxmox.com/pve-docs/">Proxmox VE documentation</a></li>
+<li><a href="https://pve.proxmox.com/wiki/Package_Repositories">Proxmox package repositories</a></li>
+<li><a href="https://tailscale.com/docs/integrations/proxmox">Tailscale on Proxmox</a></li>
+<li><a href="https://tailscale.com/docs/reference/connection-types">Tailscale connection types</a></li>
+</ul></section>
+<footer class="article-foot"><p class="cmd-line"><span class="prompt-user">k-41@ctf</span><span class="prompt-colon">:</span><span class="prompt-path">~/writeups/network</span><span class="prompt-sign">$</span><span class="type-cursor">&#9608;</span></p>
+<nav class="foot-nav" aria-label="Write-up navigation"><a href="../../index.html">&larr; back to network/</a><a href="../../../index.html">~ home</a></nav></footer>
+</article></main>
+<script src="../../APOP-POP/writeup.js" defer></script>
+</body>
+</html>

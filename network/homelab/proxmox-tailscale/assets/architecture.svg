@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 560" role="img" aria-labelledby="ttl dsc">
+<title id="ttl">Proxmox remote management architecture</title><desc id="dsc">Remote laptop uses a WireGuard tunnel through the Internet and home router to reach Tailscale running on the Proxmox host. The physical network adapter connects to Linux bridge vmbr0, with planned VM and LXC guests shown separately.</desc>
+<defs><style>text{font-family:system-ui,Arial,sans-serif;fill:#e7e4da}.head{font-size:20px;font-weight:700}.body{font-size:15px}.tiny{font-size:13px;fill:#9ca6b8}.frame{fill:#141e2c;stroke:#546982;stroke-width:2}.blue{stroke:#40b9ef;fill:none;stroke-width:4}.purple{stroke:#ad7cf7;fill:none;stroke-width:4;stroke-dasharray:9 10}.green{stroke:#46d7a2;stroke-width:2;stroke-dasharray:8 9;fill:none}</style></defs>
+<rect width="1100" height="560" rx="18" fill="#0b0e14"/>
+<text class="head" x="42" y="52" font-size="24">Proxmox VE + Tailscale</text>
+<rect x="40" y="167" rx="14" width="220" height="170" class="frame"/>
+<text class="head" x="150" y="212" text-anchor="middle">Admin laptop</text><text class="body" x="150" y="248" text-anchor="middle">Tailscale client</text><text class="tiny" x="150" y="283" text-anchor="middle">Remote network</text>
+<rect x="332" y="177" rx="44" width="142" height="132" class="frame"/>
+<text class="head" x="403" y="224" text-anchor="middle">Internet</text><text class="tiny" x="403" y="255" text-anchor="middle">Underlay</text>
+<path class="blue" d="M260 273 H332 M474 273 H544"/>
+<rect x="540" y="132" rx="16" width="510" height="356" class="green"/>
+<text class="head" x="565" y="165">Home LAN</text>
+<rect x="566" y="210" rx="12" width="120" height="116" class="frame"/>
+<text x="626" y="248" text-anchor="middle" class="body">Router</text><text x="626" y="280" text-anchor="middle" class="tiny">NAT</text>
+<path class="blue" d="M474 273 H566 M686 273 H727"/>
+<rect x="727" y="185" rx="14" width="294" height="271" fill="#131824" stroke="#f2a93c" stroke-width="3"/>
+<text x="874" y="219" class="head" text-anchor="middle">Proxmox VE</text>
+<rect x="748" y="235" rx="9" width="252" height="72" class="frame"/>
+<text x="874" y="261" class="body" text-anchor="middle">Host / Tailscale</text><text x="874" y="289" class="tiny" text-anchor="middle">VPN endpoint · TCP 8006</text>
+<rect x="748" y="344" rx="9" width="252" height="44" fill="#123047" stroke="#40b9ef" stroke-width="2"/>
+<text x="874" y="373" class="body" text-anchor="middle">vmbr0 · Linux bridge</text>
+<path class="blue" d="M726 273 H740 M874 307 V344"/>
+<rect x="760" y="408" width="110" height="36" rx="6" class="frame"/><rect x="879" y="408" width="110" height="36" rx="6" class="frame"/>
+<text x="815" y="432" class="tiny" text-anchor="middle">VM (planned)</text><text x="934" y="432" class="tiny" text-anchor="middle">LXC (planned)</text>
+<path class="blue" d="M874 388 V397 H815 V408 M874 397 H934 V408"/>
+<path class="purple" d="M150 167 V112 H874 V235"/>
+<rect x="361" y="85" width="326" height="48" rx="22" fill="#302244" stroke="#ad7cf7" stroke-width="2"/>
+<text x="524" y="115" class="body" text-anchor="middle">Encrypted WireGuard overlay</text>
+<text x="43" y="522" class="tiny">Solid blue: physical / LAN path</text><text x="411" y="522" class="tiny">Dotted purple: encrypted overlay (not a central server)</text>
+</svg>
