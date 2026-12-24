@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="VyOS core routing, subnet migration, Tailscale subnet routing, OPNsense reply-to, persistent static routes and split DNS.">
+<title>Deploying VyOS and Routing Remote Lab Access | Homelab</title><link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../styles.css">
+<style>
+.term-article table{border-collapse:collapse;display:block;max-width:100%;overflow-x:auto;margin:0 0 24px;font-family:var(--sans);font-size:14px}
+.term-article td,.term-article th{border:1px solid var(--border);padding:9px 12px;text-align:left;vertical-align:top}
+.term-article th{color:var(--text);background:var(--row-alt);font:600 12px var(--mono)}
+.term-article tbody tr:nth-child(even){background:rgba(255,255,255,.025)}
+.term-article .shot img{max-width:100%;height:auto;object-fit:contain}
+.term-article strong{color:var(--text)}
+.term-article h2{scroll-margin-top:24px}
+.article-head .subtitle{font:13px var(--mono);color:var(--muted);margin-bottom:24px}
+@media(max-width:600px){.term-article th,.term-article td{padding:8px}}
+
+/* Standalone preview additions */
+.term-article > section > pre { margin: 0 0 20px; }
+.term-article .evidence pre { border-left: 3px solid #61c8a2; }
+.term-article .evidence figcaption { color: #adb6c7; }
+.diagram .diagram-scroll { overflow-x: auto; border-radius: 8px; }
+.diagram svg { display: block; width: 100%; height: auto; }
+.dg-title { font: 600 15px var(--mono); fill: #e7e4da; }
+.dg-label { font: 600 14px var(--mono); fill: #e7e4da; }
+.dg-small { font: 12px var(--sans); fill: #b8c2d2; }
+svg text[fill="#a7cdff"] {fill:#a7cdff}
+svg text[fill="#f2a93c"] {fill:#f2a93c}
+svg text[fill="#93e1c4"] {fill:#93e1c4}
+svg text[fill="#e2695f"] {fill:#e2695f}
+svg text[fill="#61c8a2"] {fill:#61c8a2}
+.contents { background:#0e1119; border:1px solid var(--border); padding:14px 17px 8px; border-radius:6px; margin:20px 0 28px; }
+.contents summary { cursor:pointer; color:var(--text); font:600 13px var(--mono); margin-bottom:8px; }
+.contents ol { font-size:14px; margin-bottom:4px!important; }
+.term-article .contents li { margin-bottom:3px; }
+.term-article pre { tab-size:4; }
+.term-article code { overflow-wrap:anywhere; }
+.term-article pre code { overflow-wrap:normal; }
+.foot-nav { flex-wrap:wrap; }
+@media (max-width:560px) {
+ .diagram svg { min-width:610px; }
+ .term-article h1 { font-size:1.42rem; }
+ .breadcrumb { font-size:10px; gap:4px; }
+ .titlebar { gap:10px; }
+}
+</style></head>
+<body><div class="crt-overlay" aria-hidden="true"></div><main class="window article-window" role="main">
+<div class="titlebar"><span class="dots" aria-hidden="true"><span class="dot dot-close"></span><span class="dot dot-min"></span><span class="dot dot-max"></span></span><nav class="breadcrumb" aria-label="Breadcrumb"><a href="../../../">~</a><span class="crumb-sep">/</span><a href="../../">network</a><span class="crumb-sep">/</span><span>homelab</span><span class="crumb-sep">/</span><span class="crumb-current" aria-current="page">vyos-tailscale-routing</span></nav></div>
+<div class="progress-track" aria-hidden="true"><div class="progress-fill" id="progress"></div></div>
+<article class="term-article"><header class="article-head">
+<p class="cmd-line"><span class="prompt-user">k-41@ctf</span><span class="prompt-colon">:</span><span class="prompt-path">~/writeups/network/homelab</span><span class="prompt-sign">$</span> cat vyos-tailscale-routing.md</p>
+<h1>Homelab Part 3: Deploying VyOS and Routing Remote Lab Access</h1><p class="subtitle">Subnet migration, Tailscale routing, firewall states, reply-to and split DNS</p>
+<div class="meta-badges"><span class="badge badge-cat">Homelab</span><span class="badge badge-cat">Networking</span></div></header>
+<details class="contents"><summary>Contents</summary><ol><li><a href="#objective">Objective</a></li><li><a href="#addressing">Migrating the internal network to a /29 subnet</a></li><li><a href="#vyos">Deploying the VyOS core router</a></li><li><a href="#routing">Extending the existing Tailscale connection</a></li><li><a href="#filter">Troubleshooting the OPNsense WAN rules</a></li><li><a href="#reply-to">The remaining issue: reply-to and return routing</a></li><li><a href="#persistent">Persisting PVE forwarding and the static route</a></li><li><a href="#split-dns">Split DNS for internal service names</a></li><li><a href="#result">Result and next steps</a></li></ol></details>
+<section id="objective"><h2>Objective</h2>
+<p>With the external firewall and isolated LAN established in the <a href="../opnsense-virtual-network/">previous deployment</a>, the next step is to introduce a dedicated Layer 3 device for the internal infrastructure. VyOS was selected as the core router, while OPNsense continues to provide perimeter filtering and Internet access. The immediate objective is to make the router manageable from a remote laptop over the existing Tailscale connection, without exposing SSH directly to the Internet.</p>
+<p>The internal network is also migrated to a small private transit subnet. The addresses below are anonymized examples consistent with the preceding write-up. The firewall's DNS and DHCP services remain temporary until the dedicated DDI infrastructure is deployed.</p>
+<figure class="shot diagram"><div class="diagram-scroll"><svg viewBox="0 0 760 390" role="img" aria-label="Laptop reaches the Proxmox Tailscale subnet router, which forwards through OPNsense WAN and LAN to VyOS and Xubuntu.">
+<defs><marker id="p3arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#8890a0"/></marker></defs>
+<rect x="15" y="12" width="730" height="364" rx="10" fill="#0e1119" stroke="#262c3a"/>
+<rect x="43" y="30" width="192" height="55" rx="6" fill="#172638" stroke="#5ea1f2"/><text x="139" y="52" text-anchor="middle" class="dg-title" fill="#a7cdff">Admin laptop</text><text x="139" y="71" text-anchor="middle" class="dg-small">Tailscale client</text>
+<path d="M235 57 H440" stroke="#5ea1f2" stroke-dasharray="6 5" stroke-width="2" marker-end="url(#p3arr)"/><text x="335" y="44" text-anchor="middle" class="dg-small">Encrypted overlay</text>
+<rect x="440" y="30" width="278" height="55" rx="6" fill="#172638" stroke="#5ea1f2"/><text x="579" y="52" text-anchor="middle" class="dg-title" fill="#a7cdff">Proxmox / Tailscale</text><text x="579" y="71" text-anchor="middle" class="dg-small">192.168.50.10</text>
+<path d="M579 85 V105" stroke="#8890a0" stroke-width="2" marker-end="url(#p3arr)"/>
+<rect x="42" y="105" width="676" height="46" rx="6" fill="#172638" stroke="#5ea1f2"/><text x="380" y="123" text-anchor="middle" class="dg-label">vmbr0 • 192.168.50.0/24</text><text x="380" y="141" text-anchor="middle" class="dg-small">Home gateway 192.168.50.1</text>
+<path d="M380 151 V171" stroke="#8890a0" stroke-width="2" marker-end="url(#p3arr)"/>
+<rect x="187" y="171" width="386" height="64" rx="6" fill="#292116" stroke="#f2a93c"/><text x="380" y="191" text-anchor="middle" class="dg-title" fill="#f2a93c">OPNsense perimeter firewall</text><text x="380" y="211" text-anchor="middle" class="dg-small">WAN 192.168.50.20</text><text x="380" y="227" text-anchor="middle" class="dg-small">LAN 10.20.0.1/29</text>
+<path d="M380 235 V254" stroke="#8890a0" stroke-width="2" marker-end="url(#p3arr)"/>
+<rect x="42" y="254" width="676" height="42" rx="6" fill="#152825" stroke="#61c8a2"/><text x="380" y="280" text-anchor="middle" class="dg-label">vmbr1 • lab transit 10.20.0.0/29</text>
+<path d="M218 296 V313" stroke="#8890a0" stroke-width="2" marker-end="url(#p3arr)"/><path d="M545 296 V313" stroke="#8890a0" stroke-width="2" marker-end="url(#p3arr)"/>
+<rect x="70" y="313" width="296" height="49" rx="6" fill="#172638" stroke="#5ea1f2"/><text x="218" y="333" text-anchor="middle" class="dg-title" fill="#a7cdff">VyOS core router</text><text x="218" y="350" text-anchor="middle" class="dg-small">10.20.0.2 • static</text>
+<rect x="403" y="313" width="284" height="49" rx="6" fill="#152825" stroke="#61c8a2"/><text x="545" y="333" text-anchor="middle" class="dg-title" fill="#93e1c4">Xubuntu test client</text><text x="545" y="350" text-anchor="middle" class="dg-small">10.20.0.5 • DHCP lease</text>
+</svg></div><figcaption>Current topology. The PVE host advertises the lab subnet into the tailnet; OPNsense still filters routed packets arriving through its WAN interface. VyOS is the future internal routing point, not yet the gateway of downstream VLANs.</figcaption></figure></section>
+
+<section id="addressing"><h2>1. Migrating the internal network to a /29 subnet</h2>
+<p>The old internal network used a /24 subnet. A /29 is enough for the current infrastructure link and temporary test client, leaving larger private address blocks available for future VLANs, servers and additional sites.</p>
+<table><thead><tr><th>Assignment</th><th>Address</th></tr></thead><tbody>
+<tr><td>Network address</td><td><code>10.20.0.0/29</code></td></tr>
+<tr><td>OPNsense LAN / immediate gateway</td><td><code>10.20.0.1</code></td></tr>
+<tr><td>VyOS management (static)</td><td><code>10.20.0.2</code></td></tr>
+<tr><td>Reserved for infrastructure</td><td><code>10.20.0.3</code></td></tr>
+<tr><td>Temporary DHCP pool</td><td><code>10.20.0.4</code> to <code>10.20.0.6</code></td></tr>
+<tr><td>Broadcast address</td><td><code>10.20.0.7</code></td></tr>
+<tr><td>Subnet mask</td><td><code>255.255.255.248</code></td></tr></tbody></table>
+<p>A /29 leaves three host bits: 2³ = 8 addresses, of which six are ordinarily usable. The bridge configuration itself does not need an IP address change because <code>vmbr1</code> is an unnumbered Layer 2 bridge. The interface IP and DHCP pool are configured on OPNsense. The external network and PVE management remain unchanged.</p>
+<h3>Troubleshooting connectivity after migration</h3>
+<p>After manually assigning the Xubuntu VM an address in the new range, the client could ping the firewall's LAN interface but not a public IP. Inspection of the routing table showed only the connected network:</p>
+<figure class="shot evidence"><pre><code>$ ip route
+10.20.0.0/29 dev ens18 proto kernel scope link src 10.20.0.4
+
+$ ip route get 1.1.1.1
+RTNETLINK answers: Network is unreachable</code></pre><figcaption>Anonymized reconstruction of observed terminal output. The connected route permits local delivery, but no default route exists.</figcaption></figure>
+<p>At this stage, changing NAT settings would not solve the problem. The host could not select a next hop, so packets destined for the Internet did not reach OPNsense in the first place. A temporary manual route would be <code>sudo ip route replace default via 10.20.0.1 dev ens18</code>, but it would not repair the persistent NetworkManager profile or the DHCP service.</p>
+<p>DNS was also inconsistent: an explicit lookup against the firewall succeeded, while applications using the system resolver did not. A direct query selects the specified DNS server; it does not prove that the operating system is using that server for ordinary name resolution. <code>resolvectl status</code> revealed the resolver configuration, and cache flushing alone could not replace an incorrect DNS server.</p>
+<p>The explicit DNS lookup also returned two IPv4 addresses for the firewall hostname, corresponding to its WAN and LAN interfaces. Unbound can register system interface addresses automatically. If an internal service should resolve only to its LAN address, review the system A/AAAA registration setting and host overrides; verify the returned records before altering registration globally. The relevant finding here was that a DNS answer did not guarantee either correct address selection or working client DNS settings.</p>
+<p>When the Ethernet connection was reactivated, the manually configured IPv4 address disappeared and only an IPv6 link-local address remained. The root of this issue was the DHCP scope: Dnsmasq still contained the old IPv4 range. The scope needed to be migrated alongside the firewall interface.</p>
+<table><thead><tr><th>Dnsmasq setting</th><th>New value</th></tr></thead><tbody>
+<tr><td>Start / End</td><td><code>10.20.0.4</code> / <code>10.20.0.6</code></td></tr>
+<tr><td>Subnet mask (dotted decimal)</td><td><code>255.255.255.248</code></td></tr>
+<tr><td>Router (DHCP option 3)</td><td><code>10.20.0.1</code></td></tr>
+<tr><td>DNS server (option 6)</td><td><code>10.20.0.1</code></td></tr>
+<tr><td>Domain (option 15)</td><td><code>home.arpa</code></td></tr></tbody></table>
+<p>The range form expects a dotted-decimal subnet mask, not CIDR notation. After correcting and applying the configuration, renew the client connection:</p>
+<pre><code class="language-bash">sudo nmcli device disconnect ens18
+sudo nmcli device connect ens18
+ip -br address
+ip route
+resolvectl status</code></pre>
+<figure class="shot evidence"><pre><code>ens18  UP  10.20.0.5/29
+default via 10.20.0.1 dev ens18 proto dhcp
+10.20.0.0/29 dev ens18 proto kernel scope link
+
+Current DNS Server: 10.20.0.1
+DNS Servers: 10.20.0.1
+DNS Domain: home.arpa</code></pre><figcaption>Condensed, anonymized evidence from the successful DHCP renewal. The client received its IP address, default gateway, DNS server and domain.</figcaption></figure>
+<p>Automatic outbound NAT continued to reference the dynamically defined LAN network. There was no evidence that manual NAT modification was required. The useful troubleshooting order is interface, IP address and mask, route, gateway reachability, then Internet reachability and DNS.</p></section>
+
+<section id="vyos"><h2>2. Deploying the VyOS core router</h2>
+<p>VyOS is a Linux-based network operating system with a configuration-oriented CLI. It supports static and dynamic routing, VLAN subinterfaces, software bridges, VPNs and firewall functions. In this architecture, VyOS will handle internal routing between future network segments; OPNsense remains the perimeter security device. A single connected management interface is enough for initial configuration, but does not yet constitute a routed backbone.</p>
+<table><thead><tr><th>Virtual machine setting</th><th>Initial lab configuration</th></tr></thead><tbody>
+<tr><td>Machine / BIOS</td><td>q35 / SeaBIOS</td></tr>
+<tr><td>CPU</td><td>2 vCPUs</td></tr>
+<tr><td>Memory</td><td>2 GiB initially allocated; increase to 4 GiB if required by the chosen release or workload</td></tr>
+<tr><td>Disk</td><td>10 GiB, VirtIO SCSI</td></tr>
+<tr><td>NIC</td><td>VirtIO, attached to vmbr1</td></tr></tbody></table>
+<p>Boot the official ISO and run <code>install image</code>. The boot image name identifies the installed VyOS system image, not the hostname of the VM or the router. The installer copies the image to persistent storage; remove the installation media and boot the installed system. Confirm the selected disk before accepting the destructive installer prompt.</p>
+<h3>Management interface and SSH</h3>
+<p>VyOS uses separate operational and configuration modes. The <code>configure</code> command enters configuration mode. Changes are staged using <code>set</code> and <code>delete</code>, reviewed with <code>compare</code>, activated with <code>commit</code>, and stored across reboots with <code>save</code>.</p>
+<pre><code class="language-bash">configure
+set system host-name core-router
+set system domain-name home.arpa
+set interfaces ethernet eth0 description MGMT
+set interfaces ethernet eth0 address 10.20.0.2/29
+set protocols static route 0.0.0.0/0 next-hop 10.20.0.1
+set system name-server 10.20.0.1
+set service ssh port 22
+set service ssh listen-address 10.20.0.2
+compare
+commit
+save
+exit</code></pre>
+<p>These are representative commands; verify the interface name and available configuration syntax on the installed VyOS release. A static management address deliberately sits outside the DHCP pool. DNS or a reservation can make a DHCP address predictable, but management connectivity should not depend unnecessarily on temporary DHCP infrastructure.</p>
+<pre><code>show interfaces
+show ip route
+ping 10.20.0.1
+# From the Xubuntu VM:
+ssh vyos@10.20.0.2</code></pre>
+<p>SSH from the Xubuntu VM was successful. Since both hosts are on the same subnet, this proved that the service and local Layer 2 connectivity worked. It did not yet validate VyOS's default route, the firewall rules or remote access.</p></section>
+
+<section id="routing"><h2>3. Extending the existing Tailscale connection</h2>
+<p>The existing Tailscale connection reaches the PVE host. An ordinary tailnet client can access a node's overlay IP, but not automatically every network behind that node. A <strong>subnet router</strong> advertises a specific network prefix to authorized devices and forwards their traffic into the destination network.</p>
+<p>Instead of installing Tailscale on every virtual machine or exposing SSH with home-router port forwarding, the PVE host becomes the subnet router. OPNsense stays in the path so that it can enforce policy between the external network and the lab network.</p>
+<h3>Configure the forwarding path on PVE</h3>
+<pre><code class="language-bash"># Temporary until persistence is configured
+sysctl -w net.ipv4.ip_forward=1
+ip route replace 10.20.0.0/29 via 192.168.50.20 dev vmbr0
+ip route get 10.20.0.2
+
+# Advertise only the lab prefix (preserve any existing advertised prefixes)
+tailscale set --advertise-routes=10.20.0.0/29</code></pre>
+<p>IP forwarding allows Linux to pass packets between interfaces. The static route identifies the OPNsense WAN address as the next hop for the lab subnet. The route advertisement tells Tailscale which subnet PVE can reach; it does not create that underlying reachability by itself.</p>
+<figure class="shot evidence"><pre><code>$ ip route get 10.20.0.2
+10.20.0.2 via 192.168.50.20 dev vmbr0 src 192.168.50.10</code></pre><figcaption>Sanitized observed routing decision. Linux selects the firewall as the next hop rather than the physical home router.</figcaption></figure>
+<p>Approve the advertised route in the Tailscale admin console and ensure applicable tailnet access policies permit the required destination and port. Advertisement, route approval, access policy and IP reachability are separate controls. On the Windows client, use PowerShell:</p>
+<pre><code class="language-powershell">Find-NetRoute -RemoteIPAddress 10.20.0.2
+ssh -o ConnectTimeout=5 vyos@10.20.0.2</code></pre>
+<p>The Windows route lookup selected Tailscale for the /29 prefix, confirming that the client received and selected the advertised subnet route. However, SSH timed out. A direct SSH attempt from PVE also timed out, which narrowed the investigation to the path between PVE and the lab rather than the Tailscale overlay alone.</p>
+<h3>Why the firewall sees the PVE IP address</h3>
+<p>Tailscale subnet routers enable source NAT (SNAT, or masquerading) by default. The destination network sees a connection originating from the subnet router's local address, not necessarily the original client's Tailscale IP. This simplifies the return path because VyOS can send replies to its default gateway without any special route for Tailscale's address space.</p>
+<p>In this deployment, the observed source on OPNsense WAN was <code>192.168.50.10</code>. The original Tailscale client's identity is enforced at the tailnet boundary; OPNsense sees the translated PVE source. If source NAT were disabled, explicit return routes for the original client addresses would be needed instead.</p></section>
+
+<section id="filter"><h2>4. Troubleshooting the OPNsense WAN rules</h2>
+<p>OPNsense's WAN interface is connected to a private upstream network in this nested lab, not directly to a public Internet connection. The live firewall log showed that PVE's connection attempts were blocked before the new custom rule could permit them.</p>
+<figure class="shot evidence"><pre><code>Interface  Direction   Source                  Destination
+WAN        In          192.168.50.10:48856      10.20.0.2:22
+Action: block
+Label:  Block private networks from WAN</code></pre><figcaption>Anonymized reconstruction of the OPNsense live log. The source belongs to a private RFC 1918 range.</figcaption></figure>
+<p>OPNsense can automatically block packets arriving on WAN with private source addresses, a useful anti-spoofing measure for a public-facing WAN. On this particular interface the upstream network is intentionally private. Disabling <strong>Block private networks</strong> on that interface removes this specific automatic block, not the default-deny firewall policy. This is not a general recommendation for an Internet-facing interface.</p>
+<p>A narrowly scoped pass rule now allows only the management connection from the PVE host. Since the client initiates the session from an ephemeral source port, setting the source port to SSH or HTTPS would block legitimate connection attempts. The service port belongs in the destination field.</p>
+<table><thead><tr><th>Rule field</th><th>Value</th></tr></thead><tbody>
+<tr><td>Interface / direction</td><td>WAN / In</td></tr>
+<tr><td>Action / quick</td><td>Pass / enabled</td></tr>
+<tr><td>IP version / protocol</td><td>IPv4 / TCP</td></tr>
+<tr><td>Source / source port</td><td><code>192.168.50.10/32</code> / any</td></tr>
+<tr><td>Destination / destination port</td><td><code>10.20.0.2/32</code> / SSH (22)</td></tr>
+<tr><td>State type</td><td>Keep state</td></tr>
+<tr><td>Logging</td><td>Enable for troubleshooting</td></tr>
+<tr><td>Reply-to</td><td>Disable explicitly for this rule</td></tr></tbody></table>
+<p>Because the traffic is routed directly toward the lab prefix, no destination NAT or port forward is required. The stateful firewall tracks the connection and permits matching replies. There is no need to create a second broad rule allowing ephemeral destination ports on LAN.</p>
+<figure class="shot evidence"><pre><code>WAN  In   TCP  192.168.50.10:49576  10.20.0.2:22  pass
+LAN  Out  TCP  192.168.50.10:49576  10.20.0.2:22  pass</code></pre><figcaption>Sanitized firewall log after the rule change. The initial packet was permitted, but SSH still timed out. These entries alone did not demonstrate that a return packet reached PVE.</figcaption></figure></section>
+
+<section id="reply-to"><h2>5. The remaining issue: reply-to and return routing</h2>
+<p>A packet passing a firewall is only half the journey. TCP establishes a session through a three-way handshake: the initiator sends SYN, the server sends SYN-ACK, and the initiator returns ACK. If the reply follows an unusable path, the first SYN may be accepted and forwarded while the client still times out.</p>
+<p>OPNsense uses the PF packet filter. The <code>reply-to</code> mechanism can associate a gateway with a firewall state, forcing matching reply traffic through a selected interface and next hop instead of relying solely on the ordinary routing table. It is particularly valuable in multi-WAN deployments: a connection entering ISP A should normally leave through ISP A, even if the system's preferred default route points through ISP B. Otherwise it may encounter asymmetric routing, upstream source validation or a different NAT path.</p>
+<figure class="shot diagram"><div class="diagram-scroll"><svg viewBox="0 0 760 300" role="img" aria-label="Comparison: forced gateway reply may go from OPNsense toward the upstream home router; normal route sends reply directly to PVE on the connected subnet.">
+<defs><marker id="rtbad" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#e2695f"/></marker><marker id="rtgood" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#61c8a2"/></marker></defs>
+<rect x="12" y="12" width="736" height="276" rx="8" fill="#0e1119" stroke="#262c3a"/>
+<text x="185" y="35" text-anchor="middle" class="dg-title" fill="#e2695f">Forced gateway</text><text x="572" y="35" text-anchor="middle" class="dg-title" fill="#61c8a2">Normal connected route</text>
+<path d="M380 22 V277" stroke="#303646" stroke-dasharray="4 5"/>
+<rect x="40" y="51" width="310" height="46" rx="5" fill="#172638" stroke="#5ea1f2"/><text x="195" y="70" text-anchor="middle" class="dg-label">PVE 192.168.50.10</text><text x="195" y="87" text-anchor="middle" class="dg-small">Expected destination</text>
+<rect x="40" y="122" width="310" height="46" rx="5" fill="#292116" stroke="#f2a93c"/><text x="195" y="141" text-anchor="middle" class="dg-label">OPNsense WAN</text><text x="195" y="157" text-anchor="middle" class="dg-small">State with reply-to gateway</text>
+<rect x="40" y="212" width="310" height="45" rx="5" fill="#291c20" stroke="#e2695f"/><text x="195" y="231" text-anchor="middle" class="dg-label">Home router 192.168.50.1</text><text x="195" y="248" text-anchor="middle" class="dg-small">Unnecessary next hop</text>
+<path d="M195 168 V212" stroke="#e2695f" stroke-width="2.5" marker-end="url(#rtbad)"/><text x="210" y="192" class="dg-small" fill="#e2695f">Reply*</text>
+<rect x="410" y="51" width="310" height="46" rx="5" fill="#172638" stroke="#5ea1f2"/><text x="565" y="70" text-anchor="middle" class="dg-label">PVE 192.168.50.10</text><text x="565" y="87" text-anchor="middle" class="dg-small">Directly connected host</text>
+<rect x="410" y="122" width="310" height="46" rx="5" fill="#292116" stroke="#f2a93c"/><text x="565" y="141" text-anchor="middle" class="dg-label">OPNsense WAN</text><text x="565" y="157" text-anchor="middle" class="dg-small">Reply-to disabled</text>
+<path d="M565 122 V97" stroke="#61c8a2" stroke-width="2.5" marker-end="url(#rtgood)"/>
+<text x="565" y="211" text-anchor="middle" class="dg-label" fill="#93e1c4">Routing table selects direct delivery</text><text x="565" y="231" text-anchor="middle" class="dg-small">192.168.50.0/24 is connected</text>
+<text x="380" y="278" text-anchor="middle" class="dg-small">*Forced gateway path is the explanatory hypothesis; not a captured packet trace.</text>
+</svg></div><figcaption>Why a WAN policy designed to preserve gateway symmetry can be undesirable here. PVE and OPNsense WAN share the same Layer 2 network; normal routing should deliver the response directly to PVE.</figcaption></figure>
+<p>In a nested lab, the source address <code>192.168.50.10</code> shares the WAN interface's connected subnet. A normal routing lookup can deliver replies directly to that host using ARP. Forcing them to the WAN's upstream gateway is unnecessary and may disrupt the expected return path.</p>
+<p>The gateway selector in the rule editor was already set to <em>None</em>, yet explicitly disabling <strong>reply-to</strong> on the relevant WAN rule immediately restored SSH from both PVE and the laptop. The gateway selector concerns routing of matching traffic, whereas the reply-to option controls the reply path associated with the state. Leaving gateway selection at None is not equivalent to explicitly disabling automatic reply-to behavior.</p>
+<p>The change and successful connections support the return-path diagnosis. The outbound SYN logs did not prove which exact next hop handled the failed SYN-ACK; that would require packet captures. This is an important distinction when documenting a troubleshooting result.</p>
+<h3>How to confirm a similar problem with packet captures</h3>
+<p>Use OPNsense's interface packet capture on WAN and LAN simultaneously, filtering TCP port 22 and the relevant host addresses. On PVE, optionally inspect the SYN and SYN-ACK traffic:</p>
+<pre><code class="language-bash">tcpdump -ni vmbr0 'host 10.20.0.2 and tcp port 22'</code></pre>
+<p>For a passing connection, expect the SYN to arrive on WAN and leave LAN, and the SYN-ACK to return on LAN and leave WAN toward the intended host. View state information and Ethernet next-hop addresses where appropriate. A state created under the old rule may retain its previous behavior; clear only the affected state or use a fresh connection when testing. Avoid globally disabling reply-to on a multi-WAN firewall without understanding the consequences.</p></section>
+
+<section id="persistent"><h2>6. Persisting PVE forwarding and the static route</h2>
+<p>A route added with <code>ip route</code> and a sysctl changed with <code>sysctl -w</code> are runtime changes. They should be declared in persistent configuration rather than re-entered after every reboot.</p>
+<pre><code class="language-bash"># /etc/sysctl.d/99-homelab-forwarding.conf
+net.ipv4.ip_forward = 1</code></pre>
+<pre><code class="language-bash">sysctl -p /etc/sysctl.d/99-homelab-forwarding.conf
+sysctl net.ipv4.ip_forward</code></pre>
+<p>Under the existing <code>vmbr0</code> stanza in <code>/etc/network/interfaces</code>, add the following post-up command. Keep the existing address, gateway and physical bridge port; the displayed values are anonymized examples, not a replacement file to paste blindly.</p>
+<figure class="shot evidence"><pre><code>auto vmbr0
+iface vmbr0 inet static
+    address 192.168.50.10/24
+    gateway 192.168.50.1
+    bridge-ports nic0
+    bridge-stp off
+    bridge-fd 0
+    post-up ip route replace 10.20.0.0/29 via 192.168.50.20 dev vmbr0
+
+auto vmbr1
+iface vmbr1 inet manual
+    bridge-ports none
+    bridge-stp off
+    bridge-fd 0</code></pre><figcaption>Reconstruction of the saved network configuration with illustrative addresses. <code>replace</code> makes the route operation idempotent.</figcaption></figure>
+<p>Changing a management bridge remotely can disconnect the hypervisor. Preserve the configuration and verify it carefully before applying any reload. Because the route already existed at runtime, a network service restart was not necessary to test the current session. Reserve the OPNsense WAN address upstream so that the static next hop remains valid.</p>
+<p>After a planned reboot, verify forwarding, route selection and the Tailscale route advertisement again. The persistent configuration was written; a complete post-reboot test remains a separate validation step.</p></section>
+
+<section id="split-dns"><h2>7. Split DNS for internal service names</h2>
+<p>Remote SSH by IP now worked, but an internal FQDN such as <code>core-router.home.arpa</code> was still not useful without a resolver that knew the private namespace. The firewall's Unbound resolver is the temporary DNS service for this network.</p>
+<p>Allow DNS traffic from PVE on the OPNsense WAN interface with a second narrow rule: IPv4 TCP/UDP, source <code>192.168.50.10/32</code>, source port any, destination <code>10.20.0.1/32</code>, destination port 53, keep state and disable reply-to. Both transport protocols are required for conventional DNS, including TCP fallback for large or truncated responses. The Unbound access control list must also permit queries from that source; a firewall pass rule alone does not grant permission to use the resolver.</p>
+<p>Create or verify the Unbound host override for <code>core-router.home.arpa</code> pointing to <code>10.20.0.2</code>. A direct DNS test separates record and resolver issues from the Tailscale DNS configuration:</p>
+<figure class="shot evidence"><pre><code>PS&gt; Resolve-DnsName core-router.home.arpa -Server 10.20.0.1
+Resolve-DnsName : DNS name does not exist
+
+PS&gt; Resolve-DnsName core-router.home.arpa -Server 10.20.0.1
+
+Name                       Type  TTL   IPAddress
+core-router.home.arpa      A     3600  10.20.0.2</code></pre><figcaption>Condensed before-and-after DNS results. NXDOMAIN established that a resolver answered the request, but lacked the name; adding the record resolved it.</figcaption></figure>
+<p>In the Tailscale DNS settings, add a custom nameserver <code>10.20.0.1</code> with <strong>Restrict to domain (Split DNS)</strong> enabled and domain <code>home.arpa</code>. Ensure the route and access policy still permit that DNS server and the laptop accepts the tailnet's DNS settings.</p>
+<figure class="shot diagram"><div class="diagram-scroll"><svg viewBox="0 0 760 232" role="img" aria-label="Internal names are resolved by Unbound through the subnet route; public names continue to use the normal DNS configuration.">
+<rect x="12" y="12" width="736" height="208" rx="8" fill="#0e1119" stroke="#262c3a"/>
+<rect x="235" y="28" width="290" height="50" rx="5" fill="#172638" stroke="#5ea1f2"/><text x="380" y="49" text-anchor="middle" class="dg-title" fill="#a7cdff">Laptop DNS policy</text><text x="380" y="67" text-anchor="middle" class="dg-small">Match query suffix</text>
+<path d="M380 78 V98 H195 V128 M380 98 H565 V128" fill="none" stroke="#8890a0" stroke-width="2"/>
+<rect x="139" y="104" width="112" height="20" rx="3" fill="#0e1119"/><rect x="502" y="104" width="126" height="20" rx="3" fill="#0e1119"/><text x="195" y="119" text-anchor="middle" class="dg-small">*.home.arpa</text><text x="565" y="119" text-anchor="middle" class="dg-small">Other domains</text>
+<rect x="32" y="128" width="326" height="74" rx="6" fill="#152825" stroke="#61c8a2"/><text x="195" y="151" text-anchor="middle" class="dg-title" fill="#93e1c4">Unbound 10.20.0.1</text><text x="195" y="169" text-anchor="middle" class="dg-small">via Tailscale subnet route</text><text x="195" y="189" text-anchor="middle" class="dg-small">core-router.home.arpa → 10.20.0.2</text>
+<rect x="402" y="128" width="326" height="74" rx="6" fill="#172638" stroke="#5ea1f2"/><text x="565" y="151" text-anchor="middle" class="dg-title" fill="#a7cdff">Normal DNS configuration</text><text x="565" y="169" text-anchor="middle" class="dg-small">Public DNS resolution</text><text x="565" y="189" text-anchor="middle" class="dg-small">e.g. google.com</text>
+</svg></div><figcaption>Split DNS sends requests for a particular suffix to a designated resolver without replacing all public DNS resolution.</figcaption></figure>
+<figure class="shot evidence"><pre><code>PS&gt; Resolve-DnsName core-router.home.arpa
+
+Name                       Type  TTL   IPAddress
+core-router.home.arpa      A     3600  10.20.0.2
+
+PS&gt; Resolve-DnsName google.com
+[Public A and AAAA records returned]</code></pre><figcaption>Sanitized successful tests with no explicitly specified DNS server. Both the internal name and the public name resolved. Public record data is omitted.</figcaption></figure>
+<p>On Windows, <code>Resolve-DnsName</code> is preferable to relying solely on <code>nslookup</code> for testing suffix-based DNS policies. SSH by IP and FQDN resolution were independently verified. The next end-to-end test is <code>ssh vyos@core-router.home.arpa</code>.</p>
+<h3>Split tunneling is not split DNS</h3>
+<p>Split tunneling determines which destination networks are sent through the VPN. Only the explicitly advertised <code>10.20.0.0/29</code> prefix is needed for this lab; ordinary Internet traffic does not require an exit node or a VPN default route. Split DNS determines which DNS server handles a given domain. They solve different problems, although both are used here: the resolver is reachable through the advertised subnet, and internal queries are directed to it by suffix. A later site-to-site VPN lab will explore traffic selectors, remote prefixes and routing in greater detail.</p></section>
+
+<section id="result"><h2>Result and next steps</h2>
+<p>The core router is installed, statically addressed and accessible via SSH from the lab, PVE and the Tailscale laptop. The lab subnet route is advertised, forwarding and route persistence have been configured, and the laptop resolves the private DNS namespace without disrupting public name resolution.</p>
+<p>The next architectural stage is not to expand this /29 into a flat production-style LAN. Instead, it is to deploy downstream VLANs and routing on VyOS, separate management and service networks, a domain controller, permanent DNS/DHCP/IPAM services and a dedicated PKI. The firewall's current Dnsmasq, Unbound and certificate authority provide a useful bootstrap environment, not the final service architecture.</p>
+<h3>References</h3><ul>
+<li><a href="https://docs.vyos.io/en/rolling/installation/install.html">VyOS: installation</a></li>
+<li><a href="https://docs.vyos.io/en/rolling/configuration/service/ssh.html">VyOS: SSH service</a></li>
+<li><a href="https://docs.vyos.io/en/rolling/configuration/system/default-route.html">VyOS: default route</a></li>
+<li><a href="https://docs.opnsense.org/manual/firewall.html">OPNsense: firewall rules, states and reply-to</a></li>
+<li><a href="https://docs.opnsense.org/manual/firewall_settings.html">OPNsense: firewall settings</a></li>
+<li><a href="https://docs.opnsense.org/manual/interfaces.html">OPNsense: interfaces and private-network blocking</a></li>
+<li><a href="https://docs.opnsense.org/manual/unbound.html">OPNsense: Unbound DNS</a></li>
+<li><a href="https://tailscale.com/docs/features/subnet-routers">Tailscale: subnet routers</a></li>
+<li><a href="https://tailscale.com/docs/reference/dns-in-tailscale">Tailscale: DNS and split DNS</a></li>
+<li><a href="https://tailscale.com/docs/reference/troubleshooting/network-configuration/disable-subnet-route-masquerading">Tailscale: subnet route masquerading</a></li>
+<li><a href="https://pve.proxmox.com/pve-docs/">Proxmox VE: administration and networking</a></li>
+</ul></section>
+
+<footer class="article-foot"><nav class="foot-nav" aria-label="Write-up navigation"><a href="../opnsense-virtual-network/">← Part 2: OPNsense</a><a href="../../">Network write-ups</a></nav></footer>
+</article></main>
+<script>
+const p=document.getElementById('progress');
+function updateProgress(){const d=document.documentElement; p.style.width=(100*d.scrollTop/Math.max(1,d.scrollHeight-d.clientHeight))+'%';}
+addEventListener('scroll',updateProgress,{passive:true});updateProgress();
+for(const pre of document.querySelectorAll('section > pre')){const wrap=document.createElement('div');wrap.className='pre-wrap';pre.before(wrap);wrap.append(pre);const b=document.createElement('button');b.type='button';b.className='copy-btn';b.textContent='copy';b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(pre.innerText);b.textContent='copied';b.classList.add('copied');setTimeout(()=>{b.textContent='copy';b.classList.remove('copied');},1400);}catch{b.textContent='select text';}});wrap.append(b);}
+</script></body></html>

@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="OPNsense on Proxmox, virtual network isolation, stateful filtering, outbound NAT, DHCP, Unbound DNS and private PKI.">
+<title>Building a Virtual Network with OPNsense | Homelab</title><link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../styles.css">
+<style>
+.term-article table{border-collapse:collapse;display:block;max-width:100%;overflow-x:auto;margin:0 0 24px;font-family:var(--sans);font-size:14px}
+.term-article td,.term-article th{border:1px solid var(--border);padding:9px 12px;text-align:left;vertical-align:top}
+.term-article th{color:var(--text);background:var(--row-alt);font:600 12px var(--mono)}
+.term-article tbody tr:nth-child(even){background:rgba(255,255,255,.025)}
+.term-article .shot img{max-width:100%;height:auto;object-fit:contain}
+.term-article strong{color:var(--text)}
+.term-article h2{scroll-margin-top:24px}
+.article-head .subtitle{font:13px var(--mono);color:var(--muted);margin-bottom:24px}
+@media(max-width:600px){.term-article th,.term-article td{padding:8px}}
+
+/* Standalone preview additions */
+.term-article > section > pre { margin: 0 0 20px; }
+.term-article .evidence pre { border-left: 3px solid #61c8a2; }
+.term-article .evidence figcaption { color: #adb6c7; }
+.diagram .diagram-scroll { overflow-x: auto; border-radius: 8px; }
+.diagram svg { display: block; width: 100%; height: auto; }
+.dg-title { font: 600 15px var(--mono); fill: #e7e4da; }
+.dg-label { font: 600 14px var(--mono); fill: #e7e4da; }
+.dg-small { font: 12px var(--sans); fill: #b8c2d2; }
+svg text[fill="#a7cdff"] {fill:#a7cdff}
+svg text[fill="#f2a93c"] {fill:#f2a93c}
+svg text[fill="#93e1c4"] {fill:#93e1c4}
+svg text[fill="#e2695f"] {fill:#e2695f}
+svg text[fill="#61c8a2"] {fill:#61c8a2}
+.contents { background:#0e1119; border:1px solid var(--border); padding:14px 17px 8px; border-radius:6px; margin:20px 0 28px; }
+.contents summary { cursor:pointer; color:var(--text); font:600 13px var(--mono); margin-bottom:8px; }
+.contents ol { font-size:14px; margin-bottom:4px!important; }
+.term-article .contents li { margin-bottom:3px; }
+.term-article pre { tab-size:4; }
+.term-article code { overflow-wrap:anywhere; }
+.term-article pre code { overflow-wrap:normal; }
+.foot-nav { flex-wrap:wrap; }
+@media (max-width:560px) {
+ .diagram svg { min-width:610px; }
+ .term-article h1 { font-size:1.42rem; }
+ .breadcrumb { font-size:10px; gap:4px; }
+ .titlebar { gap:10px; }
+}
+</style></head>
+<body><div class="crt-overlay" aria-hidden="true"></div><main class="window article-window" role="main">
+<div class="titlebar"><span class="dots" aria-hidden="true"><span class="dot dot-close"></span><span class="dot dot-min"></span><span class="dot dot-max"></span></span><nav class="breadcrumb" aria-label="Breadcrumb"><a href="../../../">~</a><span class="crumb-sep">/</span><a href="../../">network</a><span class="crumb-sep">/</span><span>homelab</span><span class="crumb-sep">/</span><span class="crumb-current" aria-current="page">opnsense-virtual-network</span></nav></div>
+<div class="progress-track" aria-hidden="true"><div class="progress-fill" id="progress"></div></div>
+<article class="term-article"><header class="article-head">
+<p class="cmd-line"><span class="prompt-user">k-41@ctf</span><span class="prompt-colon">:</span><span class="prompt-path">~/writeups/network/homelab</span><span class="prompt-sign">$</span> cat opnsense-virtual-network.md</p>
+<h1>Homelab Part 2: Building a Virtual Network with OPNsense</h1><p class="subtitle">OPNsense, virtual bridges, DHCP, Unbound DNS and private PKI</p>
+<div class="meta-badges"><span class="badge badge-cat">Homelab</span><span class="badge badge-cat">Networking</span></div></header>
+<details class="contents"><summary>Contents</summary><ol><li><a href="#objective">Objective</a></li><li><a href="#bridges">Virtual network architecture</a></li><li><a href="#firewall">Deploying OPNsense</a></li><li><a href="#nat">Routing, stateful filtering and outbound NAT</a></li><li><a href="#client">Deploying a test client</a></li><li><a href="#dhcp">DHCP: distributing network configuration</a></li><li><a href="#dns">Internal DNS and host overrides</a></li><li><a href="#pki">Trusted HTTPS using a private certificate authority</a></li><li><a href="#result">Result and next steps</a></li></ol></details>
+<section id="objective"><h2>Objective</h2>
+<p>The <a href="../proxmox-tailscale/">previous deployment</a> established a remotely manageable Proxmox VE host. The next stage introduces a firewall, a separate virtual network and a test endpoint. Rather than attaching every virtual machine to the physical home network, an isolated LAN is placed behind OPNsense. This creates a useful boundary for access control, testing and later network segmentation.</p>
+<p>OPNsense initially provides routing, outbound NAT, DHCP, recursive DNS and an internal certificate authority. These are deliberately temporary services: a dedicated <strong>DDI platform (DNS, DHCP and IP address management)</strong>, a separate management network and a dedicated PKI will be introduced in later stages. All addresses and hostnames in this write-up are illustrative and consistently substituted for the real deployment values.</p>
+<figure class="shot diagram">
+<div class="diagram-scroll"><svg viewBox="0 0 760 348" role="img" aria-label="Proxmox virtual bridges connect the home network to OPNsense WAN, and an isolated bridge connects its LAN to a Xubuntu virtual machine.">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse"><path d="M0 0 L8 4 L0 8 Z" fill="#8890a0"/></marker></defs>
+<rect x="15" y="10" width="730" height="328" rx="10" fill="#0e1119" stroke="#262c3a"/>
+<rect x="40" y="30" width="680" height="68" rx="6" fill="#172638" stroke="#5ea1f2"/>
+<text x="62" y="52" class="dg-title" fill="#a7cdff">Physical home network 192.168.50.0/24</text><text x="62" y="76" class="dg-small">Home router 192.168.50.1</text><text x="694" y="76" text-anchor="end" class="dg-small">PVE management 192.168.50.10</text>
+<path d="M380 98 V120" stroke="#8890a0" stroke-width="2" marker-end="url(#arr2)"/>
+<rect x="95" y="120" width="570" height="42" rx="5" fill="#142236" stroke="#5ea1f2"/><text x="380" y="146" text-anchor="middle" class="dg-label">vmbr0 • external bridge</text>
+<path d="M380 162 V182" stroke="#8890a0" stroke-width="2" marker-end="url(#arr2)"/>
+<rect x="188" y="182" width="384" height="59" rx="6" fill="#292116" stroke="#f2a93c"/><text x="380" y="201" text-anchor="middle" class="dg-title" fill="#f2a93c">OPNsense</text><text x="380" y="224" text-anchor="middle" class="dg-small">WAN 192.168.50.20 | LAN 192.168.60.1</text>
+<path d="M380 241 V257" stroke="#8890a0" stroke-width="2" marker-end="url(#arr2)"/>
+<rect x="95" y="257" width="570" height="34" rx="5" fill="#152825" stroke="#61c8a2"/><text x="380" y="279" text-anchor="middle" class="dg-label">vmbr1 • isolated LAN 192.168.60.0/24</text>
+<path d="M380 291 V302" stroke="#8890a0" stroke-width="2" marker-end="url(#arr2)"/>
+<rect x="280" y="302" width="200" height="29" rx="5" fill="#162535" stroke="#5ea1f2"/><text x="380" y="321" text-anchor="middle" class="dg-label">Xubuntu VM</text>
+</svg></div>
+<figcaption>Initial topology. The two bridges are separate Layer 2 domains. OPNsense provides the Layer 3 boundary between them. PVE management remains on the physical network.</figcaption></figure></section>
+
+<section id="bridges"><h2>1. Virtual network architecture</h2>
+<p>A Linux bridge functions as a Layer 2 software switch. It learns source MAC addresses, forwards frames according to its forwarding database, and floods broadcasts and unknown destinations within its bridge domain. It does not route IP traffic between subnets merely because multiple bridges exist on the same host.</p>
+<p>The existing <code>vmbr0</code> remains attached to the physical Ethernet interface. The second bridge, <code>vmbr1</code>, has no physical bridge port and no host IP address. Guest NICs attached to it can communicate locally, but ordinary forwarding toward another network requires a Layer 3 device. OPNsense is attached to both bridges and provides that function.</p>
+<pre><code class="language-bash"># On PVE, verify the virtual bridges and their ports
+ip -br addr
+bridge link
+cat /etc/network/interfaces</code></pre>
+<p>A representative isolated bridge configuration is:</p>
+<pre><code>auto vmbr1
+iface vmbr1 inet manual
+    bridge-ports none
+    bridge-stp off
+    bridge-fd 0</code></pre>
+<p>The absence of a host IP on this bridge does not prevent guest-to-guest communication. Keeping the original management bridge and gateway unchanged also avoids disturbing the established Tailscale access path.</p>
+<table><thead><tr><th>Network</th><th>Illustrative address</th><th>Purpose</th></tr></thead><tbody>
+<tr><td>Physical home LAN</td><td><code>192.168.50.0/24</code></td><td>Upstream connectivity and PVE management</td></tr>
+<tr><td>PVE management</td><td><code>192.168.50.10/24</code></td><td>Hypervisor administration</td></tr>
+<tr><td>OPNsense WAN</td><td><code>192.168.50.20/24</code></td><td>Upstream interface; address supplied by the home router</td></tr>
+<tr><td>OPNsense LAN</td><td><code>192.168.60.1/24</code></td><td>Gateway for guest machines</td></tr>
+<tr><td>Internal network</td><td><code>192.168.60.0/24</code></td><td>Guest and test traffic</td></tr>
+</tbody></table>
+<p>These are anonymized addressing examples. The upstream WAN address should be reserved if other systems will use it as a next hop in later deployments.</p></section>
+
+<section id="firewall"><h2>2. Deploying OPNsense</h2>
+<p>OPNsense is a FreeBSD-based firewall and routing platform. The VM was installed using the official image, with two virtual Ethernet adapters. The two interfaces were assigned to the external and internal bridges respectively. In a virtualized environment, the adapter order should be verified rather than assumed.</p>
+<table><thead><tr><th>Interface</th><th>Guest adapter</th><th>Proxmox bridge</th><th>Configuration</th></tr></thead><tbody><tr><td>WAN</td><td><code>vtnet0</code></td><td><code>vmbr0</code></td><td>IPv4 received through upstream DHCP</td></tr><tr><td>LAN</td><td><code>vtnet1</code></td><td><code>vmbr1</code></td><td>Static gateway address</td></tr></tbody></table>
+<p>The WAN and LAN assignment was initially reversed and corrected during commissioning. A reliable way to identify each virtual interface is to compare the MAC address shown in Proxmox with the corresponding guest interface, or temporarily disconnect one virtual NIC when console access is available. That establishes which virtual adapter reaches which network without guessing.</p>
+<p>OPNsense is the perimeter device, not the physical home router. Its WAN therefore uses a private address assigned on the upstream LAN rather than a publicly routable address. Internet-bound traffic may pass through NAT on both OPNsense and the physical home router. This is a form of double NAT, not a reason to expose management ports to the public internet.</p>
+<p>After assigning the interfaces, configure the LAN IPv4 address and prefix, confirm the WAN has a valid upstream route, and access the WebGUI from the LAN rather than exposing it through WAN rules. The internal address was used for the first local login.</p>
+<pre><code>https://192.168.60.1/</code></pre>
+<p>A clean firewall baseline permits only the traffic required for the design. The initial lab configuration permits LAN-originated outbound connections while unsolicited WAN-originated connections remain subject to inbound rules. Keep console access available when changing interface assignments or management settings.</p></section>
+
+<section id="nat"><h2>3. Routing, stateful filtering and outbound NAT</h2>
+<p>Three functions need to be distinguished. <strong>Routing</strong> determines the next hop for a packet. <strong>Firewall filtering</strong> determines whether the packet is permitted. <strong>Network Address Translation (NAT)</strong> changes selected packet addressing information. A valid route does not imply a firewall will pass it, and a configured NAT rule cannot compensate for a missing client default route.</p>
+<figure class="shot diagram small"><div class="diagram-scroll"><svg viewBox="0 0 760 204" role="img" aria-label="Client packet travels to OPNsense via LAN, is permitted and source translated to the firewall WAN address before going toward the internet.">
+<rect x="15" y="12" width="730" height="180" rx="8" fill="#0e1119" stroke="#262c3a"/>
+<rect x="35" y="52" width="166" height="74" rx="5" fill="#142236" stroke="#5ea1f2"/><text x="118" y="75" text-anchor="middle" class="dg-title">LAN client</text><text x="118" y="99" text-anchor="middle" class="dg-small">192.168.60.x</text><text x="118" y="115" text-anchor="middle" class="dg-small">dst: internet</text>
+<path d="M201 88 H276" stroke="#8890a0" stroke-width="2"/><path d="M276 88 l-9 -4 v8 z" fill="#8890a0"/>
+<rect x="276" y="37" width="208" height="103" rx="6" fill="#292116" stroke="#f2a93c"/><text x="380" y="62" text-anchor="middle" class="dg-title" fill="#f2a93c">OPNsense</text><text x="380" y="84" text-anchor="middle" class="dg-small">Route and filter</text><text x="380" y="105" text-anchor="middle" class="dg-small">Source NAT</text><text x="380" y="122" text-anchor="middle" class="dg-small">Track connection state</text>
+<path d="M484 88 H559" stroke="#8890a0" stroke-width="2"/><path d="M559 88 l-9 -4 v8 z" fill="#8890a0"/>
+<rect x="559" y="52" width="166" height="74" rx="5" fill="#152825" stroke="#61c8a2"/><text x="642" y="75" text-anchor="middle" class="dg-title">Upstream</text><text x="642" y="99" text-anchor="middle" class="dg-small">src: 192.168.50.20</text><text x="642" y="115" text-anchor="middle" class="dg-small">dst: internet</text>
+<text x="380" y="168" text-anchor="middle" class="dg-small">The return packet is matched to the state and translated back to the original client.</text>
+</svg></div><figcaption>Illustrative outbound IPv4 flow. NAT rewrites the source address on the WAN side. Stateful filtering and the NAT mapping permit associated return traffic.</figcaption></figure>
+<p>OPNsense uses stateful packet filtering. When an allowed connection creates a state, subsequent packets belonging to that connection can be recognized, including replies. This does not authorize an unrelated inbound connection. A rule should still constrain the intended protocol, source, destination and service.</p>
+<p>Automatic outbound (source) NAT is adequate for this single upstream connection. A LAN client initiates a connection with its internal source address. When the packet exits WAN, source NAT changes that address to the WAN interface address and may also translate the source port. The firewall tracks the translation so returning traffic can be restored to the original client. This is particularly useful because the upstream physical router does not know how to route the internal lab subnet.</p>
+<p>In OPNsense, review <strong>Firewall &gt; NAT &gt; Source NAT</strong> (called Outbound NAT in some releases) and confirm the generated WAN rules include the LAN network. Prefer the dynamic LAN network object over hardcoding the original subnet where appropriate. The default LAN policy and upstream route should also be reviewed: NAT by itself is neither authorization nor a connectivity test.</p></section>
+
+<section id="client"><h2>4. Deploying a test client</h2>
+<p>A Xubuntu virtual machine was attached to <code>vmbr1</code> exclusively. This produces a real guest on the protected network and makes the firewall configuration testable. The client can reach the OPNsense LAN interface without needing a default route because the two addresses belong to the same subnet; reaching public destinations, in contrast, needs a route via the gateway.</p>
+<pre><code class="language-bash"># Inspect the interface, routing table and resolver
+ip -br addr
+ip route
+resolvectl status
+
+# Test the local gateway, an external IP and a hostname
+ping -c 3 192.168.60.1
+ping -c 3 1.1.1.1
+ping -c 3 example.com</code></pre>
+<p>These tests isolate different fault domains. A failed local gateway test suggests an addressing, bridge, interface or filtering issue. A successful gateway test with failed external IP connectivity points toward routing, filtering or NAT. A reachable external IP with failed name resolution suggests a DNS problem. ICMP itself can be blocked, so a failed ping should be corroborated with a TCP or other protocol test when necessary.</p>
+<p>The initial client successfully reached the firewall's WebGUI through the isolated bridge. This distinguished a working guest LAN from the existing management access on <code>vmbr0</code>.</p></section>
+
+<section id="dhcp"><h2>5. DHCP: distributing network configuration</h2>
+<p>DHCP removes the need to configure every client manually. A DHCPv4 lease can include an IPv4 address, subnet mask, lease duration, default router, resolver addresses and a DNS search suffix. OPNsense runs Dnsmasq for DHCP in this temporary setup, while Unbound handles DNS on port 53. If both services are available, avoid binding two DNS listeners to the same address and port; Dnsmasq can provide DHCP independently of its DNS function.</p>
+<figure class="shot diagram small"><div class="diagram-scroll"><svg viewBox="0 0 760 220" role="img" aria-label="DHCP Discover, Offer, Request, Acknowledgment between a client and OPNsense.">
+<rect x="15" y="10" width="730" height="200" rx="8" fill="#0e1119" stroke="#262c3a"/><rect x="35" y="22" width="130" height="31" rx="5" fill="#142236" stroke="#5ea1f2"/><text x="100" y="42" text-anchor="middle" class="dg-label">Client</text><rect x="595" y="22" width="130" height="31" rx="5" fill="#292116" stroke="#f2a93c"/><text x="660" y="42" text-anchor="middle" class="dg-label">DHCP server</text>
+<path d="M100 53 V202 M660 53 V202" stroke="#586274" stroke-dasharray="4 4"/>
+<g stroke-width="2"><path d="M100 75 H660 M650 71 l10 4 -10 4" fill="none" stroke="#5ea1f2"/><path d="M660 109 H100 M110 105 l-10 4 10 4" fill="none" stroke="#f2a93c"/><path d="M100 143 H660 M650 139 l10 4 -10 4" fill="none" stroke="#5ea1f2"/><path d="M660 177 H100 M110 173 l-10 4 10 4" fill="none" stroke="#f2a93c"/></g>
+<text x="380" y="70" text-anchor="middle" class="dg-small">Discover: search for DHCP service</text><text x="380" y="104" text-anchor="middle" class="dg-small">Offer: proposed lease and options</text><text x="380" y="138" text-anchor="middle" class="dg-small">Request: select/request the lease</text><text x="380" y="172" text-anchor="middle" class="dg-small">ACK: confirm assignment</text>
+</svg></div><figcaption>Typical initial DHCPv4 exchange, commonly called DORA. Subsequent renewals need not repeat all four messages.</figcaption></figure>
+<p>DHCPv4 uses UDP ports 67 (server) and 68 (client). A new client usually begins with broadcasts because it does not yet know its own usable IP address or which DHCP server to contact. Broadcasts remain within the local Layer 2 domain unless a DHCP relay forwards them onward. That distinction will matter once downstream routed VLANs are introduced.</p>
+<p>Under <strong>Services &gt; Dnsmasq DNS &amp; DHCP &gt; DHCP ranges</strong>, create or verify a pool belonging to the LAN interface. The range shown below illustrates this initial /24 network; it is not an exact historical export of the original pool.</p>
+<table><thead><tr><th>Setting</th><th>Illustrative value</th></tr></thead><tbody><tr><td>LAN interface</td><td>LAN</td></tr><tr><td>Allocation range</td><td>192.168.60.100 to 192.168.60.199</td></tr><tr><td>Subnet mask</td><td>255.255.255.0</td></tr><tr><td>Option 3: router</td><td>192.168.60.1</td></tr><tr><td>Option 6: DNS server</td><td>192.168.60.1</td></tr><tr><td>Option 15: domain name</td><td>home.arpa</td></tr></tbody></table>
+<p>Reserve predictable addresses for infrastructure outside the dynamic allocation range or through explicit DHCP reservations. A core router or DNS server should not rely on an uncontrolled dynamic allocation. The client can be configured for automatic IPv4 addressing and its actual lease observed in NetworkManager or the DHCP service's lease table.</p>
+<pre><code class="language-bash">nmcli device status
+nmcli device show ens18
+ip -br addr
+ip route</code></pre>
+<p>To observe exchanges when troubleshooting, capture traffic on the client while renewing the connection:</p>
+<pre><code class="language-bash">sudo tcpdump -ni ens18 -vv 'udp port 67 or udp port 68'</code></pre>
+<p>This is a useful diagnostic command, not a claim that a packet trace was captured during this deployment.</p></section>
+
+<section id="dns"><h2>6. Internal DNS and host overrides</h2>
+<p>Unbound is the firewall's recursive DNS resolver. It can resolve public DNS names and serve local records, so the client need not rely on raw IP addresses for administration. A separate internal namespace is useful for naming infrastructure consistently and later integrating network services.</p>
+<p>The <code>home.arpa</code> DNS suffix is designated for residential networks by <a href="https://www.rfc-editor.org/rfc/rfc8375">RFC 8375</a>. Names within it have local significance and are not globally unique. It is preferable to inventing an unregistered top-level domain or using <code>.local</code>, which has special multicast DNS semantics.</p>
+<p>In <strong>Services &gt; Unbound DNS &gt; General</strong>, enable the resolver and retain an appropriate listener configuration. Under <strong>Overrides</strong>, add a host record for the firewall. The following name is an anonymized convention used throughout this series:</p>
+<table><thead><tr><th>Field</th><th>Value</th></tr></thead><tbody><tr><td>Host</td><td>edge-fw1</td></tr><tr><td>Domain</td><td>home.arpa</td></tr><tr><td>Type</td><td>A</td></tr><tr><td>Address</td><td>192.168.60.1</td></tr></tbody></table>
+<p>DNS host overrides provide explicit local answers. An A record maps a name to an IPv4 address; an AAAA record maps it to IPv6. The DHCP service should advertise the resolver's address so applications use Unbound rather than sending internal names to an unrelated resolver. A DNS search domain permits short names to be expanded by compatible resolvers; the fully qualified name is preferable for predictable administration.</p>
+<pre><code class="language-bash">nslookup edge-fw1.home.arpa 192.168.60.1
+getent ahostsv4 edge-fw1.home.arpa
+resolvectl status</code></pre>
+<p>An explicit DNS server test isolates the server itself from the operating system's resolver settings. If it succeeds but an ordinary application lookup fails, investigate the client's DNS configuration, local caching or application-specific DNS policy. During the later network migration, this distinction becomes important.</p>
+<p>Limit DNS access to permitted networks. Unbound has its own access lists in addition to the firewall rules; a successful network path to port 53 does not necessarily authorize recursive resolution.</p></section>
+
+<section id="pki"><h2>7. Trusted HTTPS using a private certificate authority</h2>
+<p>Reaching an HTTPS service and trusting its certificate are two different things. TLS encryption protects data in transit, but a client also needs to verify that the server is the intended endpoint. Certificate verification depends on a valid chain to a trusted certificate authority, a valid lifetime, appropriate usage and matching identity information, especially the Subject Alternative Name (SAN).</p>
+<p>A public CA such as Let's Encrypt cannot issue a publicly trusted certificate for <code>*.home.arpa</code>: the suffix is locally significant and no individual homelab controls it globally. A publicly registered domain can instead be validated using ACME DNS-01 even if the private webserver is not publicly exposed. Here, a private CA makes it possible to issue certificates for internal names and practice certificate trust directly.</p>
+<figure class="shot diagram small"><div class="diagram-scroll"><svg viewBox="0 0 760 210" role="img" aria-label="Root CA signs firewall server certificate, which the client validates against a trusted copy of the root certificate.">
+<rect x="15" y="10" width="730" height="190" rx="8" fill="#0e1119" stroke="#262c3a"/>
+<rect x="35" y="32" width="195" height="68" rx="6" fill="#292116" stroke="#f2a93c"/><text x="132" y="54" text-anchor="middle" class="dg-title" fill="#f2a93c">Private Root CA</text><text x="132" y="78" text-anchor="middle" class="dg-small">Certificate + protected key</text>
+<rect x="285" y="115" width="252" height="62" rx="6" fill="#142236" stroke="#5ea1f2"/><text x="411" y="136" text-anchor="middle" class="dg-title">Firewall certificate</text><text x="411" y="157" text-anchor="middle" class="dg-small">SAN: edge-fw1.home.arpa</text>
+<rect x="565" y="32" width="160" height="68" rx="6" fill="#152825" stroke="#61c8a2"/><text x="645" y="54" text-anchor="middle" class="dg-title">Client</text><text x="645" y="77" text-anchor="middle" class="dg-small">Trusts root cert only</text>
+<path d="M230 78 L325 115" stroke="#f2a93c" fill="none" stroke-width="2"/><text x="269" y="88" class="dg-small">Signs</text>
+<path d="M230 44 H565" stroke="#61c8a2" fill="none" stroke-width="2" stroke-dasharray="4 3"/><text x="397" y="36" text-anchor="middle" class="dg-small">Distribute public root certificate</text>
+<path d="M537 147 L645 100" stroke="#61c8a2" fill="none" stroke-width="2"/><text x="602" y="146" text-anchor="middle" class="dg-small">TLS validation</text>
+</svg></div><figcaption>Temporary private PKI. The root CA signs the firewall's server certificate. Clients receive only the public root certificate, never the CA private key.</figcaption></figure>
+<p>OPNsense hosts the internal CA in this stage. The completed workflow consisted of creating a self-signed root CA, issuing a server certificate for the firewall, assigning it to the WebGUI and importing the root certificate into the Xubuntu trust store. Exact historical key sizes, validity periods and certificate serial numbers were not retained, so they are not presented as measured configuration.</p>
+<h3>Certificate workflow</h3>
+<ol><li>Under <strong>System &gt; Trust &gt; Authorities</strong>, create an internal root CA. Protect its private key.</li><li>Under <strong>System &gt; Trust &gt; Certificates</strong>, issue a TLS server certificate signed by the CA. Include <code>edge-fw1.home.arpa</code> as a DNS SAN in the illustrative configuration.</li><li>Under <strong>System &gt; Settings &gt; Administration</strong>, select the server certificate for the WebGUI and apply the change. Retain alternative management access during the change.</li><li>Export the public root CA certificate and import it into the client trust store. Do not export or distribute the CA private key.</li></ol>
+<p>On Debian and Ubuntu-based clients, a PEM-formatted root certificate can be installed in the system trust store as follows. The certificate file must be the trusted root obtained through an authenticated channel:</p>
+<pre><code class="language-bash">sudo install -m 0644 homelab-root-ca.crt \
+  /usr/local/share/ca-certificates/homelab-root-ca.crt
+sudo update-ca-certificates</code></pre>
+<p>Some browsers may use a separate certificate store or enterprise trust mechanism. Verify that the browser or application actually trusts the installed CA rather than assuming all clients share the same store.</p>
+<pre><code class="language-bash"># Validate DNS, hostname and the certificate chain
+curl -v https://edge-fw1.home.arpa/
+openssl s_client -connect edge-fw1.home.arpa:443 \
+  -servername edge-fw1.home.arpa \
+  -verify_hostname edge-fw1.home.arpa -verify_return_error &lt; /dev/null</code></pre>
+<p>A successful TLS validation is more useful than simply bypassing certificate warnings. Accessing the service by IP may still produce a name mismatch if the certificate contains only the DNS SAN. The firewall was successfully accessed through its trusted HTTPS hostname in the initial deployment.</p>
+<p>A root CA private key on the firewall is a practical learning arrangement, not the final enterprise design. Compromise of the firewall and its CA key could allow issuance of certificates trusted by participating clients. In a future PKI lab, the root will be separated from the online issuing CA, and enrollment, certificate lifetime, revocation, recovery and trust distribution will be addressed independently.</p></section>
+
+<section id="result"><h2>Result and next steps</h2>
+<p>The lab gained a working security perimeter and isolated guest LAN. The firewall had separate upstream and internal interfaces, provided temporary DHCP and DNS services and served a trusted internal HTTPS endpoint. This established the basic network services necessary to deploy additional systems without connecting them directly to the home network.</p>
+<p>The next deployment will introduce a dedicated core router and make the internal lab remotely accessible through the existing Tailscale overlay. More advanced routing, VLANs, a proper DDI platform and a two-tier PKI remain future work. The initial firewall-based services are intentionally small and self-contained; they are not a final enterprise architecture.</p>
+<h3>References</h3><ul>
+<li><a href="https://docs.opnsense.org/manual/install.html">OPNsense: initial installation and configuration</a></li>
+<li><a href="https://pve.proxmox.com/pve-docs/">Proxmox VE: administration and networking documentation</a></li>
+<li><a href="https://docs.opnsense.org/manual/firewall.html">OPNsense: firewall rules and stateful filtering</a></li>
+<li><a href="https://docs.opnsense.org/manual/nat.html">OPNsense: network address translation</a></li>
+<li><a href="https://docs.opnsense.org/manual/dhcp.html">OPNsense: DHCP service options</a></li>
+<li><a href="https://docs.opnsense.org/manual/unbound.html">OPNsense: Unbound resolver and host overrides</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc8375">RFC 8375: Special-Use Domain home.arpa</a></li>
+<li><a href="https://docs.opnsense.org/manual/settingsmenu.html">OPNsense: WebGUI administration settings</a></li>
+<li><a href="https://letsencrypt.org/docs/challenge-types/">Let's Encrypt: ACME challenges and DNS-01</a></li>
+<li><a href="https://cabforum.org/working-groups/server/baseline-requirements/">CA/Browser Forum: publicly trusted TLS baseline requirements</a></li>
+</ul></section>
+
+<footer class="article-foot"><nav class="foot-nav" aria-label="Write-up navigation"><a href="../proxmox-tailscale/">← Part 1: Proxmox &amp; Tailscale</a><a href="../vyos-tailscale-routing/">Part 3: VyOS &amp; remote access →</a><a href="../../">Network write-ups</a></nav></footer>
+</article></main>
+<script>
+const p=document.getElementById('progress');
+function updateProgress(){const d=document.documentElement; p.style.width=(100*d.scrollTop/Math.max(1,d.scrollHeight-d.clientHeight))+'%';}
+addEventListener('scroll',updateProgress,{passive:true});updateProgress();
+for(const pre of document.querySelectorAll('section > pre')){const wrap=document.createElement('div');wrap.className='pre-wrap';pre.before(wrap);wrap.append(pre);const b=document.createElement('button');b.type='button';b.className='copy-btn';b.textContent='copy';b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(pre.innerText);b.textContent='copied';b.classList.add('copied');setTimeout(()=>{b.textContent='copy';b.classList.remove('copied');},1400);}catch{b.textContent='select text';}});wrap.append(b);}
+</script></body></html>
